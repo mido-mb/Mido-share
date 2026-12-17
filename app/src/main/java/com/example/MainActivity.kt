@@ -6,9 +6,18 @@ import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeOut
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -21,6 +30,7 @@ import com.example.ai.configureAppCheck
 import com.example.ui.components.SoundEffectsHelper
 import com.example.ui.screens.AiChatScreen
 import com.example.ui.screens.ConnectScreen
+import com.example.ui.screens.HelloSplashScreen
 import com.example.ui.screens.HomeScreen
 import com.example.ui.screens.LiveUpdateScreen
 import com.example.ui.screens.PeerChatScreen
@@ -57,6 +67,7 @@ class MainActivity : ComponentActivity() {
 
             val navController = rememberNavController()
             val context = LocalContext.current
+            var showHelloSplash by rememberSaveable { mutableStateOf(true) }
 
             LaunchedEffect(Unit) {
                 mainVm.peerEvents.collect { event ->
@@ -104,7 +115,8 @@ class MainActivity : ComponentActivity() {
                 hapticsEnabled = settings.hapticsEnabled,
                 enterToSend = settings.enterToSend
             ) {
-                NavHost(
+                Box(modifier = Modifier.fillMaxSize()) {
+                    NavHost(
                     navController = navController,
                     startDestination = ROUTE_HOME
                 ) {
@@ -212,7 +224,7 @@ class MainActivity : ComponentActivity() {
                 }
 
                 val pendingUpdate = updateState.availableUpdate
-                if (updateState.shouldShowUpdateScreen && pendingUpdate != null) {
+                if (!showHelloSplash && updateState.shouldShowUpdateScreen && pendingUpdate != null) {
                     LiveUpdateScreen(
                         updateInfo = pendingUpdate,
                         isChecking = updateState.isChecking,
@@ -220,6 +232,16 @@ class MainActivity : ComponentActivity() {
                         onCheckAgain = { mainVm.checkForUpdates(showUpToDateMessage = true) },
                         onDismissOptional = { mainVm.dismissUpdateScreen() }
                     )
+                }
+
+                AnimatedVisibility(
+                    visible = showHelloSplash,
+                    exit = fadeOut(animationSpec = tween(durationMillis = 420))
+                ) {
+                    HelloSplashScreen(
+                        onFinished = { showHelloSplash = false }
+                    )
+                }
                 }
             }
         }

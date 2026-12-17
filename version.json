@@ -1,9 +1,9 @@
 {
-  "versionCode": 1,
-  "versionName": "1.0",
-  "mandatory": false,
-  "title": "تحديث جديد متوفر لتطبيق Mido Share",
-  "releaseNotes": "• مشاركة فورية عبر Wi-Fi Direct 5GHz و WebRTC\n• إرسال التطبيقات والملفات بتقسيم 64KB وتحليلها بالذكاء الاصطناعي\n• شريط سحب سلس وميزات إعدادات متقدمة",
+  "versionCode": 2,
+  "versionName": "2.0",
+  "mandatory": true,
+  "title": "تحديث جديد Mido Share v2.0",
+  "releaseNotes": "• شاشة ترحيب جديدة متحركة بكلمة hello على طريقة آيفون (3 ثوانٍ)\n• إزالة ظهور أيقونة التطبيق عند الدخول للسلاسة التامة\n• إصلاح تعطل وضع المضيف (Wi-Fi Direct 5GHz) بالكامل على الهواتف الحقيقية",
   "downloadUrl": "https://ais-pre-x46xvemztz7gdjaui3noog-984797755970.europe-west2.run.app",
   "publishedAt": "2026-12-17"
 }

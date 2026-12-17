@@ -16,8 +16,8 @@ android {
     applicationId = "com.aistudio.midoshare.k7x2qp"
     minSdk = 24
     targetSdk = 36
-    versionCode = 1
-    versionName = "1.0"
+    versionCode = 2
+    versionName = "2.0"
 
     buildConfigField("String", "DEFAULT_UPDATE_MANIFEST_URL", "\"\"")
     buildConfigField(

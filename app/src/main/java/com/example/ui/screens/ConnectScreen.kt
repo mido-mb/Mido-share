@@ -5,6 +5,7 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
 import android.widget.Toast
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
@@ -170,6 +171,11 @@ fun ConnectScreen(
             },
             onDismiss = { showQrScanner = false }
         )
+    }
+
+    BackHandler(enabled = step != ConnectStep.CHOOSE_ROLE) {
+        onCancelSession()
+        step = ConnectStep.CHOOSE_ROLE
     }
 
     Scaffold(

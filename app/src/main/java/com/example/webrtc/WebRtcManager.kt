@@ -48,16 +48,21 @@ class WebRtcManager(
         handleSignalingEvent(event)
     }
 
-    private fun ensureFactory(): PeerConnectionFactory {
-        if (factoryInitialized.compareAndSet(false, true)) {
-            PeerConnectionFactory.initialize(
-                PeerConnectionFactory.InitializationOptions.builder(context.applicationContext)
-                    .createInitializationOptions()
-            )
-        }
-        return factory ?: PeerConnectionFactory.builder()
-            .createPeerConnectionFactory()
-            .also { factory = it }
+    private fun ensureFactory(): PeerConnectionFactory? {
+        return runCatching {
+            if (factoryInitialized.compareAndSet(false, true)) {
+                PeerConnectionFactory.initialize(
+                    PeerConnectionFactory.InitializationOptions.builder(context.applicationContext)
+                        .createInitializationOptions()
+                )
+            }
+            factory ?: PeerConnectionFactory.builder()
+                .createPeerConnectionFactory()
+                .also { factory = it }
+        }.onFailure { e ->
+            factoryInitialized.set(false)
+            Log.e(TAG, "Failed to initialize WebRTC PeerConnectionFactory", e)
+        }.getOrNull()
     }
 
     fun startAsHost() {
@@ -76,7 +81,17 @@ class WebRtcManager(
                 errorMessage = null
             )
         }
-        signalingClient.connect(myPeerId)
+        runCatching {
+            signalingClient.connect(myPeerId)
+        }.onFailure { e ->
+            Log.e(TAG, "WebRTC signaling connect failed", e)
+            state.update {
+                it.copy(
+                    phase = ConnectionPhase.ERROR,
+                    errorMessage = "تعذر بدء جلسة WebRTC، تحقق من الإنترنت وأعد المحاولة"
+                )
+            }
+        }
     }
 
     fun joinAsGuest(rawCode: String) {
@@ -195,7 +210,7 @@ class WebRtcManager(
             sdpSemantics = PeerConnection.SdpSemantics.UNIFIED_PLAN
             iceTransportsType = PeerConnection.IceTransportsType.ALL
         }
-        return ensureFactory().createPeerConnection(rtcConfig, object : PeerConnection.Observer {
+        return ensureFactory()?.createPeerConnection(rtcConfig, object : PeerConnection.Observer {
             override fun onSignalingChange(newState: PeerConnection.SignalingState?) {}
 
             override fun onIceConnectionChange(newState: PeerConnection.IceConnectionState?) {

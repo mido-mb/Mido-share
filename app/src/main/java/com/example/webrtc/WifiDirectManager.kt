@@ -50,22 +50,27 @@ class WifiDirectManager(
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val wifiP2pManager: WifiP2pManager? =
-        context.applicationContext.getSystemService(Context.WIFI_P2P_SERVICE) as? WifiP2pManager
+        runCatching {
+            context.applicationContext.getSystemService(Context.WIFI_P2P_SERVICE) as? WifiP2pManager
+        }.getOrNull()
     private val wifiManager: WifiManager? =
-        context.applicationContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager
+        runCatching {
+            context.applicationContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager
+        }.getOrNull()
 
     private var channel: WifiP2pManager.Channel? = null
-    private var receiverRegistered = AtomicBoolean(false)
+    private val receiverRegistered = AtomicBoolean(false)
 
     private var serverSocket: ServerSocket? = null
     private var clientSocket: Socket? = null
     private var outStream: DataOutputStream? = null
     private val writeLock = Any()
     private var socketJob: Job? = null
+    @Volatile
     private var activeSession = false
 
     val is5GhzSupportedByDevice: Boolean
-        get() = wifiManager?.is5GHzBandSupported ?: false
+        get() = runCatching { wifiManager?.is5GHzBandSupported ?: false }.getOrDefault(false)
 
     private val intentFilter = IntentFilter().apply {
         addAction(WifiP2pManager.WIFI_P2P_STATE_CHANGED_ACTION)
@@ -93,17 +98,19 @@ class WifiDirectManager(
                 WifiP2pManager.WIFI_P2P_PEERS_CHANGED_ACTION -> {
                     val mgr = wifiP2pManager ?: return
                     val ch = channel ?: return
-                    runCatching {
+                    try {
                         mgr.requestPeers(ch) { peerList ->
-                            val mapped = peerList.deviceList.map { dev ->
+                            val mapped = peerList?.deviceList?.map { dev ->
                                 WifiDirectPeerItem(
                                     deviceName = dev.deviceName.ifBlank { dev.deviceAddress },
                                     deviceAddress = dev.deviceAddress,
                                     statusLabelAr = statusToArabic(dev.status)
                                 )
-                            }
+                            }.orEmpty()
                             state.update { it.copy(discoveredPeers = mapped) }
                         }
+                    } catch (t: Throwable) {
+                        Log.w(TAG, "requestPeers failed safely", t)
                     }
                 }
 
@@ -111,13 +118,24 @@ class WifiDirectManager(
                     val mgr = wifiP2pManager ?: return
                     val ch = channel ?: return
                     @Suppress("DEPRECATION")
-                    val networkInfo = intent.getParcelableExtra<NetworkInfo>(WifiP2pManager.EXTRA_NETWORK_INFO)
-                    if (networkInfo?.isConnected == true) {
-                        mgr.requestConnectionInfo(ch) { info ->
-                            handleConnectionInfo(info)
+                    val networkInfo = runCatching {
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                            intent.getParcelableExtra(WifiP2pManager.EXTRA_NETWORK_INFO, NetworkInfo::class.java)
+                        } else {
+                            intent.getParcelableExtra<NetworkInfo>(WifiP2pManager.EXTRA_NETWORK_INFO)
                         }
-                        mgr.requestGroupInfo(ch) { group ->
-                            updateGroupMetadata(group)
+                    }.getOrNull()
+
+                    if (networkInfo?.isConnected == true) {
+                        try {
+                            mgr.requestConnectionInfo(ch) { info ->
+                                handleConnectionInfo(info)
+                            }
+                            mgr.requestGroupInfo(ch) { group ->
+                                updateGroupMetadata(group)
+                            }
+                        } catch (t: Throwable) {
+                            Log.w(TAG, "requestConnectionInfo/GroupInfo failed safely", t)
                         }
                     } else if (state.value.phase == ConnectionPhase.CONNECTED &&
                         state.value.transportMode == TransportMode.WIFI_DIRECT_5GHZ
@@ -140,16 +158,35 @@ class WifiDirectManager(
             return false
         }
         if (channel == null) {
-            channel = mgr.initialize(context.applicationContext, Looper.getMainLooper()) {
-                Log.w(TAG, "Wi-Fi P2P channel disconnected")
+            channel = runCatching {
+                mgr.initialize(context.applicationContext, Looper.getMainLooper()) {
+                    Log.w(TAG, "Wi-Fi P2P channel disconnected")
+                    channel = null
+                }
+            }.onFailure { e ->
+                Log.e(TAG, "WifiP2pManager.initialize failed", e)
+            }.getOrNull()
+        }
+        if (channel == null) {
+            state.update {
+                it.copy(
+                    phase = ConnectionPhase.ERROR,
+                    errorMessage = "تعذر تهيئة خدمة Wi-Fi Direct على هذا الجهاز"
+                )
             }
+            return false
         }
         if (receiverRegistered.compareAndSet(false, true)) {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                context.applicationContext.registerReceiver(receiver, intentFilter, Context.RECEIVER_NOT_EXPORTED)
-            } else {
-                @Suppress("UnspecifiedRegisterReceiverFlag")
-                context.applicationContext.registerReceiver(receiver, intentFilter)
+            runCatching {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    context.applicationContext.registerReceiver(receiver, intentFilter, Context.RECEIVER_NOT_EXPORTED)
+                } else {
+                    @Suppress("UnspecifiedRegisterReceiverFlag")
+                    context.applicationContext.registerReceiver(receiver, intentFilter)
+                }
+            }.onFailure { e ->
+                receiverRegistered.set(false)
+                Log.e(TAG, "registerReceiver failed", e)
             }
         }
         return true
@@ -159,6 +196,19 @@ class WifiDirectManager(
         if (!ensureInitialized()) return
         val mgr = wifiP2pManager ?: return
         val ch = channel ?: return
+
+        val wifiEnabled = runCatching { wifiManager?.isWifiEnabled ?: true }.getOrDefault(true)
+        if (!wifiEnabled) {
+            state.update {
+                ConnectionUiState(
+                    transportMode = TransportMode.WIFI_DIRECT_5GHZ,
+                    phase = ConnectionPhase.ERROR,
+                    isHost = true,
+                    errorMessage = "الواي فاي مغلق! يرجى تشغيل الواي فاي أولاً ثم الضغط على إعادة المحاولة"
+                )
+            }
+            return
+        }
 
         closeSocketsOnly()
         activeSession = true
@@ -171,72 +221,185 @@ class WifiDirectManager(
             )
         }
 
-        // Remove any lingering P2P group before creating a fresh 5GHz group
-        mgr.removeGroup(ch, object : WifiP2pManager.ActionListener {
-            override fun onSuccess() {
-                create5GhzGroup(mgr, ch)
-            }
-
-            override fun onFailure(reason: Int) {
-                create5GhzGroup(mgr, ch)
-            }
-        })
-    }
-
-    private fun create5GhzGroup(mgr: WifiP2pManager, ch: WifiP2pManager.Channel) {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            val config5Ghz = WifiP2pConfig.Builder()
-                .setGroupOperatingBand(WifiP2pConfig.GROUP_OWNER_BAND_5GHZ)
-                .build()
-            mgr.createGroup(ch, config5Ghz, object : WifiP2pManager.ActionListener {
+        // Safely clear any lingering P2P group before creating a fresh 5GHz group
+        try {
+            mgr.removeGroup(ch, object : WifiP2pManager.ActionListener {
                 override fun onSuccess() {
-                    onGroupCreated(mgr, ch, bandFallback = false)
+                    if (activeSession) create5GhzGroup(mgr, ch)
                 }
 
                 override fun onFailure(reason: Int) {
-                    Log.w(TAG, "5GHz createGroup failed ($reason), falling back to auto band")
-                    val autoConfig = WifiP2pConfig.Builder()
-                        .setGroupOperatingBand(WifiP2pConfig.GROUP_OWNER_BAND_AUTO)
-                        .build()
-                    mgr.createGroup(ch, autoConfig, object : WifiP2pManager.ActionListener {
-                        override fun onSuccess() {
-                            onGroupCreated(mgr, ch, bandFallback = true)
-                        }
-
-                        override fun onFailure(fallbackReason: Int) {
-                            state.update {
-                                it.copy(
-                                    phase = ConnectionPhase.ERROR,
-                                    errorMessage = p2pErrorToArabic("تعذر إنشاء نقطة اتصال Wi-Fi Direct", fallbackReason)
-                                )
-                            }
-                        }
-                    })
+                    if (activeSession) create5GhzGroup(mgr, ch)
                 }
             })
-        } else {
-            mgr.createGroup(ch, object : WifiP2pManager.ActionListener {
-                override fun onSuccess() {
-                    onGroupCreated(mgr, ch, bandFallback = true)
-                }
-
-                override fun onFailure(reason: Int) {
-                    state.update {
-                        it.copy(
-                            phase = ConnectionPhase.ERROR,
-                            errorMessage = p2pErrorToArabic("تعذر إنشاء نقطة اتصال Wi-Fi Direct", reason)
-                        )
-                    }
-                }
-            })
+        } catch (se: SecurityException) {
+            Log.e(TAG, "SecurityException on removeGroup", se)
+            emitHostPermissionOrStateError(
+                "يرجى منح صلاحية الأجهزة القريبة والموقع وتفعيل الواي فاي للمتابعة"
+            )
+        } catch (t: Throwable) {
+            Log.w(TAG, "removeGroup threw, continuing to create5GhzGroup", t)
+            if (activeSession) create5GhzGroup(mgr, ch)
         }
     }
 
-    private fun onGroupCreated(mgr: WifiP2pManager, ch: WifiP2pManager.Channel, bandFallback: Boolean) {
+    private fun create5GhzGroup(mgr: WifiP2pManager, ch: WifiP2pManager.Channel) {
+        if (!activeSession) return
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            val (ssid, pass) = generateDirectCredentials()
+            val config5Ghz = runCatching {
+                WifiP2pConfig.Builder()
+                    .setNetworkName(ssid)
+                    .setPassphrase(pass)
+                    .setGroupOperatingBand(WifiP2pConfig.GROUP_OWNER_BAND_5GHZ)
+                    .build()
+            }.onFailure { e ->
+                Log.w(TAG, "WifiP2pConfig 5GHz Builder failed", e)
+            }.getOrNull()
+
+            if (config5Ghz != null) {
+                try {
+                    mgr.createGroup(ch, config5Ghz, object : WifiP2pManager.ActionListener {
+                        override fun onSuccess() {
+                            if (activeSession) {
+                                onGroupCreated(mgr, ch, bandFallback = false, presetSsid = ssid, presetPass = pass)
+                            }
+                        }
+
+                        override fun onFailure(reason: Int) {
+                            Log.w(TAG, "5GHz createGroup failed ($reason), falling back to auto band")
+                            if (activeSession) createAutoBandOrLegacyGroup(mgr, ch, ssid, pass)
+                        }
+                    })
+                    return
+                } catch (se: SecurityException) {
+                    Log.e(TAG, "SecurityException on 5GHz createGroup", se)
+                    emitHostPermissionOrStateError(
+                        "تعذر تشغيل المضيف: تأكد من منح صلاحية الأجهزة القريبة (Wi-Fi) والموقع"
+                    )
+                    return
+                } catch (t: Throwable) {
+                    Log.w(TAG, "5GHz createGroup threw, falling back", t)
+                }
+            }
+            createAutoBandOrLegacyGroup(mgr, ch, ssid, pass)
+        } else {
+            createLegacyGroup(mgr, ch)
+        }
+    }
+
+    private fun createAutoBandOrLegacyGroup(
+        mgr: WifiP2pManager,
+        ch: WifiP2pManager.Channel,
+        ssid: String,
+        pass: String
+    ) {
+        if (!activeSession) return
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            val autoConfig = runCatching {
+                WifiP2pConfig.Builder()
+                    .setNetworkName(ssid)
+                    .setPassphrase(pass)
+                    .setGroupOperatingBand(WifiP2pConfig.GROUP_OWNER_BAND_AUTO)
+                    .build()
+            }.getOrNull()
+
+            if (autoConfig != null) {
+                try {
+                    mgr.createGroup(ch, autoConfig, object : WifiP2pManager.ActionListener {
+                        override fun onSuccess() {
+                            if (activeSession) {
+                                onGroupCreated(mgr, ch, bandFallback = true, presetSsid = ssid, presetPass = pass)
+                            }
+                        }
+
+                        override fun onFailure(fallbackReason: Int) {
+                            Log.w(TAG, "Auto band createGroup failed ($fallbackReason), trying legacy createGroup")
+                            if (activeSession) createLegacyGroup(mgr, ch)
+                        }
+                    })
+                    return
+                } catch (se: SecurityException) {
+                    Log.e(TAG, "SecurityException on auto createGroup", se)
+                    emitHostPermissionOrStateError(
+                        "تعذر تشغيل المضيف: تأكد من منح صلاحية الأجهزة القريبة (Wi-Fi) والموقع"
+                    )
+                    return
+                } catch (t: Throwable) {
+                    Log.w(TAG, "Auto band createGroup threw, trying legacy createGroup", t)
+                }
+            }
+        }
+        createLegacyGroup(mgr, ch)
+    }
+
+    private fun createLegacyGroup(mgr: WifiP2pManager, ch: WifiP2pManager.Channel) {
+        if (!activeSession) return
+        try {
+            mgr.createGroup(ch, object : WifiP2pManager.ActionListener {
+                override fun onSuccess() {
+                    if (activeSession) {
+                        onGroupCreated(mgr, ch, bandFallback = true, presetSsid = null, presetPass = null)
+                    }
+                }
+
+                override fun onFailure(reason: Int) {
+                    emitHostPermissionOrStateError(
+                        p2pErrorToArabic("تعذر إنشاء نقطة اتصال Wi-Fi Direct", reason)
+                    )
+                }
+            })
+        } catch (se: SecurityException) {
+            Log.e(TAG, "SecurityException on legacy createGroup", se)
+            emitHostPermissionOrStateError(
+                "تعذر تشغيل المضيف: تأكد من منح صلاحية الأجهزة القريبة وتفعيل الموقع والواي فاي"
+            )
+        } catch (t: Throwable) {
+            Log.e(TAG, "Throwable on legacy createGroup", t)
+            emitHostPermissionOrStateError("تعذر إنشاء نقطة اتصال Wi-Fi Direct على هذا الجهاز")
+        }
+    }
+
+    private fun emitHostPermissionOrStateError(message: String) {
+        state.update {
+            it.copy(
+                phase = ConnectionPhase.ERROR,
+                errorMessage = message
+            )
+        }
+    }
+
+    private fun generateDirectCredentials(): Pair<String, String> {
+        val alphaNum = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
+        val tag = "${alphaNum.random()}${alphaNum.random()}"
+        // Android WifiP2pConfig requires prefix matching ^DIRECT-[a-zA-Z0-9]{2} and <= 32 UTF-8 chars
+        val ssid = "DIRECT-$tag-MidoShare"
+        val passChars = "ABCDEFGHJKLMNPQRSTUVWXYZabcdefghjkmnpqrstuvwxyz23456789"
+        val pass = (1..10).map { passChars.random() }.joinToString("")
+        return ssid to pass
+    }
+
+    private fun onGroupCreated(
+        mgr: WifiP2pManager,
+        ch: WifiP2pManager.Channel,
+        bandFallback: Boolean,
+        presetSsid: String?,
+        presetPass: String?
+    ) {
+        val initialQr = if (!presetSsid.isNullOrBlank() && !presetPass.isNullOrBlank()) {
+            buildQrJson(presetSsid, presetPass)
+        } else {
+            ""
+        }
+
         state.update {
             it.copy(
                 phase = ConnectionPhase.HOST_WAITING_FOR_GUEST,
                 wifiBandLabel = if (bandFallback) "تلقائي (2.4/5 GHz)" else "5 GHz",
+                wifiGroupSsid = presetSsid ?: it.wifiGroupSsid,
+                wifiGroupPassphrase = presetPass ?: it.wifiGroupPassphrase,
+                roomCode = presetSsid ?: it.roomCode,
+                qrPayload = initialQr.ifBlank { it.qrPayload },
                 errorMessage = null
             )
         }
@@ -245,13 +408,26 @@ class WifiDirectManager(
             repeat(5) {
                 delay(450L)
                 if (!activeSession) return@launch
-                mgr.requestGroupInfo(ch) { group ->
-                    updateGroupMetadata(group)
+                try {
+                    mgr.requestGroupInfo(ch) { group ->
+                        updateGroupMetadata(group)
+                    }
+                } catch (t: Throwable) {
+                    Log.w(TAG, "requestGroupInfo failed safely", t)
                 }
             }
         }
         // Also make device discoverable for peer-list connections
         runCatching { mgr.discoverPeers(ch, null) }
+    }
+
+    private fun buildQrJson(ssid: String, pass: String): String {
+        return JSONObject().apply {
+            put("t", "wfd")
+            put("ssid", ssid)
+            put("pass", pass)
+            put("port", P2P_SOCKET_PORT)
+        }.toString()
     }
 
     private fun updateGroupMetadata(group: WifiP2pGroup?) {
@@ -264,20 +440,15 @@ class WifiDirectManager(
             freq in 2400..2500 -> "2.4 GHz ($freq MHz)"
             else -> state.value.wifiBandLabel
         }
-        val qrJson = JSONObject().apply {
-            put("t", "wfd")
-            put("ssid", ssid)
-            put("pass", pass)
-            put("port", P2P_SOCKET_PORT)
-        }.toString()
+        val qrJson = if (ssid.isNotBlank() && pass.isNotBlank()) buildQrJson(ssid, pass) else ""
 
         state.update {
             it.copy(
-                wifiGroupSsid = ssid,
-                wifiGroupPassphrase = pass,
+                wifiGroupSsid = ssid.ifBlank { it.wifiGroupSsid },
+                wifiGroupPassphrase = pass.ifBlank { it.wifiGroupPassphrase },
                 wifiBandLabel = bandText,
                 roomCode = ssid.ifBlank { it.roomCode },
-                qrPayload = if (ssid.isNotBlank() && pass.isNotBlank()) qrJson else it.qrPayload
+                qrPayload = qrJson.ifBlank { it.qrPayload }
             )
         }
     }
@@ -294,20 +465,38 @@ class WifiDirectManager(
                 errorMessage = null
             )
         }
-        mgr.discoverPeers(ch, object : WifiP2pManager.ActionListener {
-            override fun onSuccess() {
-                state.update { it.copy(isDiscoveringPeers = true) }
-            }
-
-            override fun onFailure(reason: Int) {
-                state.update {
-                    it.copy(
-                        isDiscoveringPeers = false,
-                        errorMessage = p2pErrorToArabic("تعذر البحث عن الأجهزة القريبة", reason)
-                    )
+        try {
+            mgr.discoverPeers(ch, object : WifiP2pManager.ActionListener {
+                override fun onSuccess() {
+                    state.update { it.copy(isDiscoveringPeers = true) }
                 }
+
+                override fun onFailure(reason: Int) {
+                    state.update {
+                        it.copy(
+                            isDiscoveringPeers = false,
+                            errorMessage = p2pErrorToArabic("تعذر البحث عن الأجهزة القريبة", reason)
+                        )
+                    }
+                }
+            })
+        } catch (se: SecurityException) {
+            Log.e(TAG, "SecurityException on discoverPeers", se)
+            state.update {
+                it.copy(
+                    isDiscoveringPeers = false,
+                    errorMessage = "يرجى منح صلاحية الأجهزة القريبة والموقع للبحث عبر Wi-Fi Direct"
+                )
             }
-        })
+        } catch (t: Throwable) {
+            Log.e(TAG, "Throwable on discoverPeers", t)
+            state.update {
+                it.copy(
+                    isDiscoveringPeers = false,
+                    errorMessage = "تعذر بدء البحث عن الأجهزة القريبة"
+                )
+            }
+        }
     }
 
     fun connectToPeer(deviceAddress: String) {
@@ -328,20 +517,38 @@ class WifiDirectManager(
             wps.setup = WpsInfo.PBC
             groupOwnerIntent = 0
         }
-        mgr.connect(ch, config, object : WifiP2pManager.ActionListener {
-            override fun onSuccess() {
-                Log.d(TAG, "Peer connect initiated to $deviceAddress")
-            }
-
-            override fun onFailure(reason: Int) {
-                state.update {
-                    it.copy(
-                        phase = ConnectionPhase.ERROR,
-                        errorMessage = p2pErrorToArabic("فشل الاتصال بالجهاز المحدد", reason)
-                    )
+        try {
+            mgr.connect(ch, config, object : WifiP2pManager.ActionListener {
+                override fun onSuccess() {
+                    Log.d(TAG, "Peer connect initiated to $deviceAddress")
                 }
+
+                override fun onFailure(reason: Int) {
+                    state.update {
+                        it.copy(
+                            phase = ConnectionPhase.ERROR,
+                            errorMessage = p2pErrorToArabic("فشل الاتصال بالجهاز المحدد", reason)
+                        )
+                    }
+                }
+            })
+        } catch (se: SecurityException) {
+            Log.e(TAG, "SecurityException on connectToPeer", se)
+            state.update {
+                it.copy(
+                    phase = ConnectionPhase.ERROR,
+                    errorMessage = "يلزم منح صلاحية الأجهزة القريبة للاتصال بالجهاز"
+                )
             }
-        })
+        } catch (t: Throwable) {
+            Log.e(TAG, "Throwable on connectToPeer", t)
+            state.update {
+                it.copy(
+                    phase = ConnectionPhase.ERROR,
+                    errorMessage = "فشل بدء الاتصال بالجهاز المحدد"
+                )
+            }
+        }
     }
 
     fun connectWithQrPayload(rawQr: String): Boolean {
@@ -375,25 +582,45 @@ class WifiDirectManager(
             )
         }
 
-        val config = WifiP2pConfig.Builder()
-            .setNetworkName(ssid)
-            .setPassphrase(pass)
-            .build()
-
-        mgr.connect(ch, config, object : WifiP2pManager.ActionListener {
-            override fun onSuccess() {
-                Log.d(TAG, "Direct QR join initiated for $ssid")
+        val config = runCatching {
+            WifiP2pConfig.Builder()
+                .setNetworkName(ssid)
+                .setPassphrase(pass)
+                .build()
+        }.onFailure { e ->
+            Log.e(TAG, "Invalid Wi-Fi Direct QR credentials", e)
+            state.update {
+                it.copy(
+                    phase = ConnectionPhase.ERROR,
+                    errorMessage = "رمز QR غير صالح للانضمام المباشر، جرب الاتصال من قائمة الأجهزة القريبة"
+                )
             }
+        }.getOrNull() ?: return true
 
-            override fun onFailure(reason: Int) {
-                state.update {
-                    it.copy(
-                        phase = ConnectionPhase.ERROR,
-                        errorMessage = p2pErrorToArabic("تعذر الانضمام لمجموعة 5GHz عبر QR", reason)
-                    )
+        try {
+            mgr.connect(ch, config, object : WifiP2pManager.ActionListener {
+                override fun onSuccess() {
+                    Log.d(TAG, "Direct QR join initiated for $ssid")
                 }
+
+                override fun onFailure(reason: Int) {
+                    state.update {
+                        it.copy(
+                            phase = ConnectionPhase.ERROR,
+                            errorMessage = p2pErrorToArabic("تعذر الانضمام لمجموعة 5GHz عبر QR", reason)
+                        )
+                    }
+                }
+            })
+        } catch (t: Throwable) {
+            Log.e(TAG, "Throwable on connectWithQrPayload", t)
+            state.update {
+                it.copy(
+                    phase = ConnectionPhase.ERROR,
+                    errorMessage = "تعذر الانضمام عبر QR، جرب اختيار الجهاز من القائمة"
+                )
             }
-        })
+        }
         return true
     }
 
@@ -413,19 +640,36 @@ class WifiDirectManager(
     private fun startServerSocket() {
         socketJob?.cancel()
         socketJob = scope.launch {
-            runCatching {
-                serverSocket?.close()
-                val ss = ServerSocket().apply {
-                    reuseAddress = true
-                    bind(InetSocketAddress(P2P_SOCKET_PORT))
+            var ss: ServerSocket? = null
+            for (attempt in 1..3) {
+                if (!isActive || !activeSession) return@launch
+                val bound = runCatching {
+                    serverSocket?.close()
+                    ServerSocket().apply {
+                        reuseAddress = true
+                        bind(InetSocketAddress(P2P_SOCKET_PORT))
+                    }
                 }
-                serverSocket = ss
-                Log.d(TAG, "Wi-Fi Direct 5GHz ServerSocket listening on $P2P_SOCKET_PORT")
+                if (bound.isSuccess) {
+                    ss = bound.getOrNull()
+                    break
+                }
+                delay(300L)
+            }
+            if (ss == null) {
+                if (activeSession) {
+                    Log.e(TAG, "Failed to bind ServerSocket on $P2P_SOCKET_PORT")
+                }
+                return@launch
+            }
+            serverSocket = ss
+            Log.d(TAG, "Wi-Fi Direct 5GHz ServerSocket listening on $P2P_SOCKET_PORT")
+            runCatching {
                 val socket = ss.accept()
                 configureAndAttachSocket(socket)
             }.onFailure { e ->
                 if (activeSession) {
-                    Log.e(TAG, "ServerSocket error", e)
+                    Log.e(TAG, "ServerSocket accept error", e)
                 }
             }
         }
