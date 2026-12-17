@@ -1,0 +1,26 @@
+<resources>
+    <string name="app_name">Mido Share</string>
+    <string name="home_subtitle">مشاركة فورية ومباشرة للملفات والرسائل عبر WebRTC</string>
+    <string name="btn_connect">اتصال</string>
+    <string name="btn_ai_chat">الدردشة مع الذكاء الاصطناعي</string>
+    <string name="ai_chat_subtitle">مساعد ذكي بالعربية يجيب على أسئلتك ويحفظ المحادثة محلياً</string>
+    <string name="choose_role_title">اختر دورك في الاتصال</string>
+    <string name="role_host">مضيف</string>
+    <string name="role_host_desc">إنشاء جلسة جديدة ومشاركة رمز QR أو الكود القصير</string>
+    <string name="role_guest">ضيف</string>
+    <string name="role_guest_desc">امسح رمز QR أو أدخل الكود للاتصال بالمضيف</string>
+    <string name="waiting_for_guest">في انتظار انضمام الضيف...</string>
+    <string name="copy_code">نسخ الكود</string>
+    <string name="share_code">مشاركة الكود</string>
+    <string name="scan_qr">مسح رمز QR بالكاميرا</string>
+    <string name="enter_code_hint">أدخل الكود المكون من 6 أحرف</string>
+    <string name="join_now">انضمام الآن</string>
+    <string name="swipe_to_send">اسحب للإرسال</string>
+    <string name="swipe_to_accept">اسحب للقبول</string>
+    <string name="cancel">إلغاء</string>
+    <string name="reject">رفض</string>
+    <string name="download">تنزيل</string>
+    <string name="settings">الإعدادات</string>
+    <string name="disconnect">قطع الاتصال</string>
+    <string name="retry">إعادة المحاولة</string>
+</resources>
