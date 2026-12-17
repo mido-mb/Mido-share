@@ -45,9 +45,9 @@ object UpdateManager {
     }
 
     fun resolveEffectiveUrl(userConfiguredUrl: String): String {
-        val custom = userConfiguredUrl.trim()
-        if (custom.isNotEmpty()) return custom
-        return BuildConfig.DEFAULT_UPDATE_MANIFEST_URL.trim()
+        val builtIn = BuildConfig.DEFAULT_UPDATE_MANIFEST_URL.trim()
+        if (builtIn.isNotEmpty()) return builtIn
+        return userConfiguredUrl.trim()
     }
 
     /**

@@ -16,10 +16,14 @@ android {
     applicationId = "com.aistudio.midoshare.k7x2qp"
     minSdk = 24
     targetSdk = 36
-    versionCode = 2
-    versionName = "2.0"
+    versionCode = 3
+    versionName = "3.0"
 
-    buildConfigField("String", "DEFAULT_UPDATE_MANIFEST_URL", "\"\"")
+    buildConfigField(
+      "String",
+      "DEFAULT_UPDATE_MANIFEST_URL",
+      "\"https://raw.githubusercontent.com/mido-mb/Mido-share/main/version.json\""
+    )
     buildConfigField(
       "String",
       "SHARED_APP_URL",

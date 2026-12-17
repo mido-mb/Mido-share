@@ -1,10 +1,9 @@
 {
-  "versionCode": 2,
-  "versionName": "2.0",
+  "versionCode": 3,
+  "versionName": "3.0",
   "mandatory": true,
-  "title": "تحديث جديد Mido Share v2.0",
-  "releaseNotes": "• شاشة ترحيب جديدة متحركة بكلمة hello على طريقة آيفون (3 ثوانٍ)\n• إزالة ظهور أيقونة التطبيق عند الدخول للسلاسة التامة\n• إصلاح تعطل وضع المضيف (Wi-Fi Direct 5GHz) بالكامل على الهواتف الحقيقية",
+  "title": "تحديث جديد Mido Share v3.0",
+  "releaseNotes": "• دمج رابط التحديثات المباشرة تلقائياً داخل التطبيق دون الحاجة لإدخاله يدوياً\n• تحسين الفحص التلقائي للتحديثات فور تشغيل التطبيق",
   "downloadUrl": "https://github.com/mido-mb/Mido-share/releases/download/apk-latest/MidoShare.apk",
   "publishedAt": "2026-12-17"
 }
-

@@ -150,11 +150,7 @@ fun SettingsScreen(
     val scope = rememberCoroutineScope()
     var nameField by remember(settings.userName) { mutableStateOf(settings.userName) }
     var bioField by remember(settings.userBio) { mutableStateOf(settings.userBio) }
-    var manifestUrlField by remember(settings.updateManifestUrl) {
-        mutableStateOf(
-            settings.updateManifestUrl.ifBlank { BuildConfig.DEFAULT_UPDATE_MANIFEST_URL }
-        )
-    }
+    val fixedManifestUrl = BuildConfig.DEFAULT_UPDATE_MANIFEST_URL
 
     var showClearPeerDialog by remember { mutableStateOf(false) }
     var showClearAiDialog by remember { mutableStateOf(false) }
@@ -840,7 +836,7 @@ fun SettingsScreen(
                         SettingsSectionTitle(Icons.Default.SystemUpdate, "مركز التحديثات المباشرة")
 
                         Text(
-                            text = "أدخل رابط مستودع GitHub (أو اسم المستودع مثل user/repo) وسيجلب التطبيق ملف version.json وإصدارات APK تلقائياً فور نشر أي تحديث.",
+                            text = "رابط التحديثات المباشرة مدمج تلقائياً في التطبيق للتحقق من وجود أي إصدار جديد وجلب ملف APK مباشرة.",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -853,30 +849,18 @@ fun SettingsScreen(
                             onCheckedChange = onUpdateAutoCheckUpdates
                         )
 
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            OutlinedTextField(
-                                value = manifestUrlField,
-                                onValueChange = { manifestUrlField = it },
-                                label = { Text("رابط GitHub أو ملف version.json") },
-                                placeholder = { Text("user/repo أو https://github.com/user/repo") },
-                                singleLine = true,
-                                shape = RoundedCornerShape(16.dp),
-                                modifier = Modifier.weight(1f)
-                            )
-                            Button(
-                                onClick = {
-                                    onUpdateManifestUrl(manifestUrlField)
-                                    Toast.makeText(context, "تم حفظ رابط التحديثات", Toast.LENGTH_SHORT).show()
-                                },
-                                modifier = Modifier.height(54.dp),
-                                shape = RoundedCornerShape(16.dp)
-                            ) {
-                                Text("حفظ")
-                            }
-                        }
+                        OutlinedTextField(
+                            value = fixedManifestUrl,
+                            onValueChange = {},
+                            readOnly = true,
+                            enabled = false,
+                            label = { Text("رابط ملف التحديثات المدمج (version.json)") },
+                            singleLine = true,
+                            shape = RoundedCornerShape(16.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("settings_manifest_url_field")
+                        )
 
                         if (!updateState.lastCheckMessage.isNullOrBlank()) {
                             Surface(
@@ -895,10 +879,7 @@ fun SettingsScreen(
                         }
 
                         Button(
-                            onClick = {
-                                onUpdateManifestUrl(manifestUrlField)
-                                onCheckForUpdatesNow(manifestUrlField)
-                            },
+                            onClick = { onCheckForUpdatesNow(fixedManifestUrl) },
                             enabled = !updateState.isChecking,
                             modifier = Modifier
                                 .fillMaxWidth()
