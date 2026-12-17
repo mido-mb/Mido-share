@@ -4,6 +4,7 @@
   "mandatory": true,
   "title": "تحديث جديد Mido Share v2.0",
   "releaseNotes": "• شاشة ترحيب جديدة متحركة بكلمة hello على طريقة آيفون (3 ثوانٍ)\n• إزالة ظهور أيقونة التطبيق عند الدخول للسلاسة التامة\n• إصلاح تعطل وضع المضيف (Wi-Fi Direct 5GHz) بالكامل على الهواتف الحقيقية",
-  "downloadUrl": "https://ais-pre-x46xvemztz7gdjaui3noog-984797755970.europe-west2.run.app",
+  "downloadUrl": "https://github.com/mido-mb/Mido-share/releases/download/apk-latest/MidoShare.apk",
   "publishedAt": "2026-12-17"
 }
+
