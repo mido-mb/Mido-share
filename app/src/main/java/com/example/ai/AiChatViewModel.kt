@@ -175,9 +175,7 @@ class AiChatViewModel(application: Application) : AndroidViewModel(application) 
                 throw e
             } catch (e: Exception) {
                 Log.e(TAG, "Firebase AI chat failed", e)
-                _uiState.value = AiUiState.Error(
-                    e.localizedMessage ?: "تعذر الاتصال بالمساعد الذكي. تحقق من الشبكة وحاول مجدداً."
-                )
+                _uiState.value = AiUiState.Error(formatFriendlyAiError(e))
             }
         }
     }
@@ -288,9 +286,7 @@ class AiChatViewModel(application: Application) : AndroidViewModel(application) 
                 throw e
             } catch (e: Exception) {
                 Log.e(TAG, "Failed to analyze files with Gemini", e)
-                _uiState.value = AiUiState.Error(
-                    e.localizedMessage ?: "تعذر تحليل الملفات عبر الذكاء الاصطناعي."
-                )
+                _uiState.value = AiUiState.Error(formatFriendlyAiError(e))
             }
         }
     }
@@ -418,14 +414,46 @@ class AiChatViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     private suspend fun buildHistoryForModel(): List<Content> {
-        return aiDao.getAllAiMessages().mapNotNull { msg ->
+        val raw = aiDao.getAllAiMessages().mapNotNull { msg ->
             val summary = buildString {
                 if (!msg.attachmentName.isNullOrBlank()) {
                     append("[مرفق: ${msg.attachmentName} (${FileStorageHelper.formatSize(msg.attachmentSize)})] ")
                 }
                 append(msg.text)
             }.trim()
-            if (summary.isBlank()) null else content(role = msg.role) { text(summary) }
+            if (summary.isBlank()) null else msg.role to summary
+        }
+        // Merge consecutive turns of the same role and ensure history starts with "user" and ends with "model"
+        val normalized = mutableListOf<Pair<String, String>>()
+        for ((role, text) in raw) {
+            if (normalized.isEmpty() && role != "user") continue
+            val last = normalized.lastOrNull()
+            if (last != null && last.first == role) {
+                normalized[normalized.lastIndex] = role to "${last.second}\n$text"
+            } else {
+                normalized.add(role to text)
+            }
+        }
+        while (normalized.isNotEmpty() && normalized.last().first == "user") {
+            normalized.removeAt(normalized.lastIndex)
+        }
+        return normalized.map { (role, text) ->
+            content(role = role) { text(text) }
+        }
+    }
+
+    private fun formatFriendlyAiError(e: Exception): String {
+        val raw = e.localizedMessage?.trim().orEmpty()
+        val lower = raw.lowercase(Locale.US)
+        return when {
+            "app check" in lower || "403" in lower ->
+                "فشل التحقق الأمني (App Check 403): تأكد من أن خدمات Google Play والإنترنت مفعلة على الهاتف. ($raw)"
+            "network" in lower || "unable to resolve host" in lower || "timeout" in lower ->
+                "تعذر الاتصال بخدمة الذكاء الاصطناعي، تحقق من اتصال الإنترنت وحاول مجدداً."
+            raw.isNotBlank() ->
+                "تعذر إتمام الرد: $raw"
+            else ->
+                "تعذر الاتصال بالمساعد الذكي. تحقق من الشبكة وحاول مجدداً."
         }
     }
 

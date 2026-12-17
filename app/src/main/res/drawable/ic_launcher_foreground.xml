@@ -3,6 +3,6 @@
     <item
         android:width="66dp"
         android:height="66dp"
-        android:drawable="@drawable/ic_mido_fg_1797532504487"
+        android:drawable="@drawable/ic_mido_logo_clean"
         android:gravity="center" />
 </layer-list>

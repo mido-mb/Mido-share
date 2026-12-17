@@ -1,9 +1,9 @@
 {
-  "versionCode": 3,
-  "versionName": "3.0",
+  "versionCode": 4,
+  "versionName": "4.0",
   "mandatory": true,
-  "title": "تحديث جديد Mido Share v3.0",
-  "releaseNotes": "• دمج رابط التحديثات المباشرة تلقائياً داخل التطبيق دون الحاجة لإدخاله يدوياً\n• تحسين الفحص التلقائي للتحديثات فور تشغيل التطبيق",
+  "title": "تحديث جديد Mido Share v4.0",
+  "releaseNotes": "• إصلاح الذكاء الاصطناعي وتفعيل التحقق الأمني للهواتف الحقيقية\n• أيقونة احترافية جديدة كلياً للتطبيق\n• دمج رابط التحديثات المباشرة تلقائياً مع تحسينات الاستقرار",
   "downloadUrl": "https://github.com/mido-mb/Mido-share/releases/download/apk-latest/MidoShare.apk",
   "publishedAt": "2026-12-17"
 }
