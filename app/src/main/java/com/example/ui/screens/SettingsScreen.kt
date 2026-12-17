@@ -840,7 +840,7 @@ fun SettingsScreen(
                         SettingsSectionTitle(Icons.Default.SystemUpdate, "مركز التحديثات المباشرة")
 
                         Text(
-                            text = "عندما تنشر تحديثاً جديداً عبر version.json أو تتصل بطرف يملك نسخة أحدث، تظهر شاشة التحديث المباشر تلقائياً لمن يستخدم الإصدار القديم.",
+                            text = "أدخل رابط مستودع GitHub (أو اسم المستودع مثل user/repo) وسيجلب التطبيق ملف version.json وإصدارات APK تلقائياً فور نشر أي تحديث.",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -860,8 +860,8 @@ fun SettingsScreen(
                             OutlinedTextField(
                                 value = manifestUrlField,
                                 onValueChange = { manifestUrlField = it },
-                                label = { Text("رابط التحديث المباشر (version.json)") },
-                                placeholder = { Text("https://raw.githubusercontent.com/.../version.json") },
+                                label = { Text("رابط GitHub أو ملف version.json") },
+                                placeholder = { Text("user/repo أو https://github.com/user/repo") },
                                 singleLine = true,
                                 shape = RoundedCornerShape(16.dp),
                                 modifier = Modifier.weight(1f)

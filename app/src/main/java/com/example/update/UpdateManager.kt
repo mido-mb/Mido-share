@@ -50,54 +50,142 @@ object UpdateManager {
         return BuildConfig.DEFAULT_UPDATE_MANIFEST_URL.trim()
     }
 
-    suspend fun checkRemoteManifest(manifestUrl: String): Result<AppUpdateInfo?> =
+    /**
+     * Accepts:
+     * - Direct JSON URL: https://raw.githubusercontent.com/.../version.json
+     * - GitHub repo URL: https://github.com/owner/repo(.git)
+     * - Short GitHub slug: owner/repo
+     * Returns candidate raw manifest URLs + optional owner/repo slug for release APK lookup.
+     */
+    private fun resolveManifestCandidates(input: String): Pair<List<String>, String?> {
+        val clean = input.trim().removeSuffix("/")
+        if (clean.isEmpty()) return emptyList<String>() to null
+
+        // Direct JSON / raw URL
+        if (clean.startsWith("http://") || clean.startsWith("https://")) {
+            val githubMatch = Regex("^https?://(?:www\\.)?github\\.com/([^/]+)/([^/]+?)(?:\\.git)?(?:/.*)?$")
+                .find(clean)
+            if (githubMatch != null) {
+                val owner = githubMatch.groupValues[1]
+                val repo = githubMatch.groupValues[2]
+                return listOf(
+                    "https://raw.githubusercontent.com/$owner/$repo/main/version.json",
+                    "https://raw.githubusercontent.com/$owner/$repo/master/version.json"
+                ) to "$owner/$repo"
+            }
+            val rawMatch = Regex("^https?://raw\\.githubusercontent\\.com/([^/]+)/([^/]+)/.*")
+                .find(clean)
+            val slug = rawMatch?.let { "${it.groupValues[1]}/${it.groupValues[2]}" }
+            return listOf(clean) to slug
+        }
+
+        // Short owner/repo format
+        val slugMatch = Regex("^([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+?)(?:\\.git)?$").find(clean)
+        if (slugMatch != null) {
+            val owner = slugMatch.groupValues[1]
+            val repo = slugMatch.groupValues[2]
+            return listOf(
+                "https://raw.githubusercontent.com/$owner/$repo/main/version.json",
+                "https://raw.githubusercontent.com/$owner/$repo/master/version.json"
+            ) to "$owner/$repo"
+        }
+
+        return emptyList<String>() to null
+    }
+
+    suspend fun checkRemoteManifest(manifestInput: String): Result<AppUpdateInfo?> =
         withContext(Dispatchers.IO) {
             runCatching {
-                val trimmed = manifestUrl.trim()
-                require(trimmed.startsWith("http://") || trimmed.startsWith("https://")) {
-                    "يرجى إدخال رابط تحديث صالح يبدأ بـ https://"
+                val (candidates, githubSlug) = resolveManifestCandidates(manifestInput)
+                require(candidates.isNotEmpty()) {
+                    "أدخل اسم مستودع GitHub مثل username/repo أو رابط version.json يبدأ بـ https://"
                 }
-                val separator = if ('?' in trimmed) '&' else '?'
-                val freshUrl = "$trimmed${separator}_ts=${System.currentTimeMillis()}"
 
-                val request = Request.Builder()
-                    .url(freshUrl)
-                    .cacheControl(CacheControl.FORCE_NETWORK)
-                    .header("Accept", "application/json")
-                    .build()
+                var lastError: String? = null
+                var parsedJson: JSONObject? = null
 
-                client.newCall(request).execute().use { response ->
-                    if (!response.isSuccessful) {
-                        error("تعذر الوصول إلى خادم التحديثات (رمز ${response.code})")
+                for (candidate in candidates) {
+                    val separator = if ('?' in candidate) '&' else '?'
+                    val freshUrl = "$candidate${separator}_ts=${System.currentTimeMillis()}"
+                    val request = Request.Builder()
+                        .url(freshUrl)
+                        .cacheControl(CacheControl.FORCE_NETWORK)
+                        .header("Accept", "application/json")
+                        .build()
+
+                    client.newCall(request).execute().use { response ->
+                        if (response.isSuccessful) {
+                            val body = response.body?.string()?.trim().orEmpty()
+                            if (body.startsWith("{")) {
+                                parsedJson = JSONObject(body)
+                            } else {
+                                lastError = "صيغة ملف التحديث غير صالحة (يجب أن يكون JSON)"
+                            }
+                        } else {
+                            lastError = "تعذر العثور على ملف التحديث (رمز ${response.code})"
+                        }
                     }
-                    val body = response.body?.string()?.trim().orEmpty()
-                    require(body.startsWith("{")) { "صيغة ملف التحديث غير صالحة (يجب أن يكون JSON)" }
-
-                    val json = JSONObject(body)
-                    val remoteCode = json.optInt("versionCode", 0)
-                    val remoteName = json.optString("versionName", "جديد").ifBlank { "جديد" }
-
-                    if (remoteCode <= BuildConfig.VERSION_CODE) {
-                        return@runCatching null
-                    }
-
-                    AppUpdateInfo(
-                        versionCode = remoteCode,
-                        versionName = remoteName,
-                        mandatory = json.optBoolean("mandatory", true),
-                        title = json.optString("title", "تحديث جديد متوفر لـ Mido Share")
-                            .ifBlank { "تحديث جديد متوفر لـ Mido Share" },
-                        releaseNotes = json.optString(
-                            "releaseNotes",
-                            "يتضمن هذا التحديث ميزات جديدة وتحسينات في الأداء والاستقرار."
-                        ),
-                        downloadUrl = json.optString("downloadUrl", BuildConfig.SHARED_APP_URL)
-                            .ifBlank { BuildConfig.SHARED_APP_URL },
-                        publishedAt = json.optString("publishedAt", "")
-                    )
+                    if (parsedJson != null) break
                 }
+
+                val json = parsedJson ?: error(lastError ?: "تعذر الوصول إلى مستودع التحديثات")
+                val remoteCode = json.optInt("versionCode", 0)
+                val remoteName = json.optString("versionName", "جديد").ifBlank { "جديد" }
+
+                if (remoteCode <= BuildConfig.VERSION_CODE) {
+                    return@runCatching null
+                }
+
+                val defaultFallbackUrl = githubSlug?.let { "https://github.com/$it/releases/latest" }
+                    ?: BuildConfig.SHARED_APP_URL
+                var downloadUrl = json.optString("downloadUrl", "").trim()
+                    .ifBlank { defaultFallbackUrl }
+
+                // If linked to GitHub and downloadUrl isn't already a direct APK, prefer latest release .apk asset if published
+                if (githubSlug != null && !downloadUrl.endsWith(".apk", ignoreCase = true)) {
+                    findLatestGithubApkAsset(githubSlug)?.let { apkUrl ->
+                        downloadUrl = apkUrl
+                    }
+                }
+
+                AppUpdateInfo(
+                    versionCode = remoteCode,
+                    versionName = remoteName,
+                    mandatory = json.optBoolean("mandatory", true),
+                    title = json.optString("title", "تحديث جديد متوفر لـ Mido Share")
+                        .ifBlank { "تحديث جديد متوفر لـ Mido Share" },
+                    releaseNotes = json.optString(
+                        "releaseNotes",
+                        "يتضمن هذا التحديث ميزات جديدة وتحسينات في الأداء والاستقرار."
+                    ),
+                    downloadUrl = downloadUrl,
+                    publishedAt = json.optString("publishedAt", "")
+                )
             }
         }
+
+    private fun findLatestGithubApkAsset(slug: String): String? {
+        return runCatching {
+            val req = Request.Builder()
+                .url("https://api.github.com/repos/$slug/releases/latest")
+                .header("Accept", "application/vnd.github+json")
+                .build()
+            client.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) return null
+                val json = JSONObject(resp.body?.string().orEmpty())
+                val assets = json.optJSONArray("assets") ?: return null
+                for (i in 0 until assets.length()) {
+                    val asset = assets.getJSONObject(i)
+                    val name = asset.optString("name", "")
+                    val url = asset.optString("browser_download_url", "")
+                    if (name.endsWith(".apk", ignoreCase = true) && url.isNotBlank()) {
+                        return url
+                    }
+                }
+                json.optString("html_url").takeIf { it.isNotBlank() }
+            }
+        }.getOrNull()
+    }
 
     fun createSamplePreview(): AppUpdateInfo = AppUpdateInfo(
         versionCode = BuildConfig.VERSION_CODE + 1,
