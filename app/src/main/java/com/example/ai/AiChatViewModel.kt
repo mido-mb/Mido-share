@@ -458,11 +458,15 @@ class AiChatViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     private suspend fun streamReply(priorHistory: List<Content>, promptContent: Content) {
-        _uiState.value = AiUiState.Loading
         val replyText = runWithFallback { model ->
-            val chat = model.startChat(history = priorHistory)
+            _uiState.value = AiUiState.Loading
             val buffer = StringBuilder()
-            chat.sendMessageStream(promptContent).collect { chunk ->
+            val stream = if (priorHistory.isEmpty()) {
+                model.generateContentStream(promptContent)
+            } else {
+                model.startChat(history = priorHistory).sendMessageStream(promptContent)
+            }
+            stream.collect { chunk ->
                 val delta = chunk.text
                 if (!delta.isNullOrEmpty()) {
                     buffer.append(delta)

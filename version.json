@@ -1,9 +1,9 @@
 {
-  "versionCode": 4,
-  "versionName": "4.0",
+  "versionCode": 5,
+  "versionName": "5.0",
   "mandatory": true,
-  "title": "تحديث جديد Mido Share v4.0",
-  "releaseNotes": "• إصلاح الذكاء الاصطناعي وتفعيل التحقق الأمني للهواتف الحقيقية\n• أيقونة احترافية جديدة كلياً للتطبيق\n• دمج رابط التحديثات المباشرة تلقائياً مع تحسينات الاستقرار",
+  "title": "تحديث جديد Mido Share v5.0",
+  "releaseNotes": "• تحسين استقرار البث المباشر والردود في المساعد الذكي عبر Firebase AI Logic\n• دعم التوافق الكامل للذكاء الاصطناعي بدون الحاجة لأي مفتاح API خارجي",
   "downloadUrl": "https://github.com/mido-mb/Mido-share/releases/download/apk-latest/MidoShare.apk",
-  "publishedAt": "2026-12-17"
+  "publishedAt": "2026-12-18"
 }
