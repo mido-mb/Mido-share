@@ -105,27 +105,30 @@ object UpdateManager {
                 var parsedJson: JSONObject? = null
 
                 for (candidate in candidates) {
-                    val separator = if ('?' in candidate) '&' else '?'
-                    val freshUrl = "$candidate${separator}_ts=${System.currentTimeMillis()}"
-                    val request = Request.Builder()
-                        .url(freshUrl)
-                        .cacheControl(CacheControl.FORCE_NETWORK)
-                        .header("Accept", "application/json")
-                        .build()
-
-                    client.newCall(request).execute().use { response ->
-                        if (response.isSuccessful) {
-                            val body = response.body?.string()?.trim().orEmpty()
-                            if (body.startsWith("{")) {
-                                parsedJson = JSONObject(body)
-                            } else {
-                                lastError = "صيغة ملف التحديث غير صالحة (يجب أن يكون JSON)"
-                            }
-                        } else {
-                            lastError = "تعذر العثور على ملف التحديث (رمز ${response.code})"
+                    val result = fetchManifestJson(candidate, isGithubApiRaw = false)
+                    result.onSuccess { json ->
+                        if (parsedJson == null || json.optInt("versionCode", 0) > parsedJson!!.optInt("versionCode", 0)) {
+                            parsedJson = json
                         }
+                    }.onFailure { err ->
+                        lastError = err.message
                     }
-                    if (parsedJson != null) break
+                    if ((parsedJson?.optInt("versionCode", 0) ?: 0) > BuildConfig.VERSION_CODE) {
+                        break
+                    }
+                }
+
+                // raw.githubusercontent.com caches responses for up to 5 minutes (max-age=300).
+                // If raw returned no update or failed, check the GitHub Contents API directly for fresh data.
+                if (githubSlug != null && (parsedJson == null || parsedJson!!.optInt("versionCode", 0) <= BuildConfig.VERSION_CODE)) {
+                    val apiUrl = "https://api.github.com/repos/$githubSlug/contents/version.json"
+                    fetchManifestJson(apiUrl, isGithubApiRaw = true).onSuccess { apiJson ->
+                        if (parsedJson == null || apiJson.optInt("versionCode", 0) > parsedJson!!.optInt("versionCode", 0)) {
+                            parsedJson = apiJson
+                        }
+                    }.onFailure { err ->
+                        if (parsedJson == null) lastError = err.message
+                    }
                 }
 
                 val json = parsedJson ?: error(lastError ?: "تعذر الوصول إلى مستودع التحديثات")
@@ -163,6 +166,32 @@ object UpdateManager {
                 )
             }
         }
+
+    private fun fetchManifestJson(url: String, isGithubApiRaw: Boolean): Result<JSONObject> = runCatching {
+        val separator = if ('?' in url) '&' else '?'
+        val freshUrl = "$url${separator}_ts=${System.currentTimeMillis()}"
+        val request = Request.Builder()
+            .url(freshUrl)
+            .cacheControl(CacheControl.FORCE_NETWORK)
+            .header("Cache-Control", "no-cache")
+            .header("Pragma", "no-cache")
+            .header(
+                "Accept",
+                if (isGithubApiRaw) "application/vnd.github.raw+json" else "application/json"
+            )
+            .build()
+
+        client.newCall(request).execute().use { response ->
+            if (!response.isSuccessful) {
+                error("تعذر العثور على ملف التحديث (رمز ${response.code})")
+            }
+            val body = response.body?.string()?.trim().orEmpty()
+            if (!body.startsWith("{")) {
+                error("صيغة ملف التحديث غير صالحة (يجب أن يكون JSON)")
+            }
+            JSONObject(body)
+        }
+    }
 
     private fun findLatestGithubApkAsset(slug: String): String? {
         return runCatching {

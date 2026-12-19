@@ -80,6 +80,7 @@ class MidoShareViewModel(application: Application) : AndroidViewModel(applicatio
 
     private var appliedInitialTransport = false
     private var hasRunStartupUpdateCheck = false
+    private var lastUpdateCheckTimeMs = 0L
 
     init {
         viewModelScope.launch {
@@ -286,6 +287,18 @@ class MidoShareViewModel(application: Application) : AndroidViewModel(applicatio
         viewModelScope.launch { settingsStore.updateUpdateManifestUrl(url) }
     }
 
+    fun onAppResumed() {
+        if (!hasRunStartupUpdateCheck) return
+        val user = settings.value
+        if (!user.autoCheckUpdates) return
+        if (_updateState.value.isChecking || _updateState.value.shouldShowUpdateScreen) return
+        val now = System.currentTimeMillis()
+        if (now - lastUpdateCheckTimeMs < 20_000L) return
+        val url = UpdateManager.resolveEffectiveUrl(user.updateManifestUrl)
+        if (url.isBlank()) return
+        checkForUpdates(customUrl = url, showUpToDateMessage = false)
+    }
+
     fun checkForUpdates(customUrl: String? = null, showUpToDateMessage: Boolean = true) {
         val url = UpdateManager.resolveEffectiveUrl(customUrl ?: settings.value.updateManifestUrl)
         if (url.isBlank()) {
@@ -296,6 +309,7 @@ class MidoShareViewModel(application: Application) : AndroidViewModel(applicatio
             }
             return
         }
+        lastUpdateCheckTimeMs = System.currentTimeMillis()
         viewModelScope.launch {
             _updateState.update { it.copy(isChecking = true, lastCheckMessage = null) }
             val result = UpdateManager.checkRemoteManifest(url)
