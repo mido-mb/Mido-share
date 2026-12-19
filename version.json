@@ -1,9 +1,9 @@
 {
-  "versionCode": 5,
-  "versionName": "5.0",
+  "versionCode": 6,
+  "versionName": "6.0",
   "mandatory": true,
-  "title": "تحديث جديد Mido Share v5.0",
-  "releaseNotes": "• تحسين استقرار البث المباشر والردود في المساعد الذكي عبر Firebase AI Logic\n• دعم التوافق الكامل للذكاء الاصطناعي بدون الحاجة لأي مفتاح API خارجي",
+  "title": "تحديث جديد Mido Share v6.0",
+  "releaseNotes": "• إرسال واستقبال التطبيقات (APK) مباشرة وتلقائياً بدون انتظار موافقة\n• ظهور التطبيق فوراً داخل الشات مع شريط تحميل مباشر يعرض النسبة والسرعة والوقت المتبقي",
   "downloadUrl": "https://github.com/mido-mb/Mido-share/releases/download/apk-latest/MidoShare.apk",
-  "publishedAt": "2026-12-18"
+  "publishedAt": "2026-12-19"
 }

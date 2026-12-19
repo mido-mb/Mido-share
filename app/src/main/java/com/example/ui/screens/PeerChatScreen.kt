@@ -7,6 +7,8 @@ import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -49,6 +51,7 @@ import androidx.compose.material.icons.filled.DoneAll
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.EmojiEmotions
+import androidx.compose.material.icons.filled.ErrorOutline
 import androidx.compose.material.icons.filled.LinkOff
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.OpenInNew
@@ -519,15 +522,21 @@ fun PeerChatScreen(
                     }
                 }
 
-                // Active Transfers Progress Cards
-                if (connectionState.activeTransfers.isNotEmpty()) {
+                // Active Transfers Progress Cards (skip APKs already displayed inside their chat bubble)
+                val topActiveTransfers = remember(connectionState.activeTransfers, messages) {
+                    val messageIds = messages.mapTo(HashSet()) { it.id }
+                    connectionState.activeTransfers.values.filter { transfer ->
+                        transfer.kind != MessageKind.APK || transfer.fileId !in messageIds
+                    }
+                }
+                if (topActiveTransfers.isNotEmpty()) {
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
                             .padding(horizontal = 12.dp, vertical = 6.dp),
                         verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        connectionState.activeTransfers.values.forEach { transfer ->
+                        topActiveTransfers.forEach { transfer ->
                             TransferProgressCard(
                                 item = transfer,
                                 onCancel = { onCancelTransfer(transfer.fileId) }
@@ -564,7 +573,9 @@ fun PeerChatScreen(
                     items(messages, key = { it.id }) { msg ->
                         ChatBubbleItem(
                             msg = msg,
+                            activeTransfer = connectionState.activeTransfers[msg.id],
                             isAudioPlaying = playingAudioId == msg.id,
+                            onCancelTransfer = { onCancelTransfer(msg.id) },
                             onLongPress = { selectedMessageForActions = msg },
                             onImageClick = { previewImageMessage = msg },
                             onVideoClick = { previewVideoMessage = msg },
@@ -1024,7 +1035,9 @@ private fun TransferProgressCard(
 @Composable
 private fun ChatBubbleItem(
     msg: ChatMessageEntity,
+    activeTransfer: TransferProgressItem?,
     isAudioPlaying: Boolean,
+    onCancelTransfer: () -> Unit,
     onLongPress: () -> Unit,
     onImageClick: () -> Unit,
     onVideoClick: () -> Unit,
@@ -1214,11 +1227,12 @@ private fun ChatBubbleItem(
                             }
                         }
                         MessageKind.APK -> {
-                            GenericFileBubbleContent(
-                                icon = Icons.Default.Android,
+                            ApkChatBubbleContent(
                                 msg = msg,
+                                activeTransfer = activeTransfer,
                                 textColor = textColor,
                                 isMe = isMe,
+                                onCancelTransfer = onCancelTransfer,
                                 onDownload = onDownloadFile,
                                 onOpen = onOpenFile
                             )
@@ -1262,7 +1276,9 @@ private fun ChatBubbleItem(
                             MessageStatus.SENDING -> Icons.Default.Schedule to textColor.copy(alpha = 0.7f)
                             MessageStatus.SENT -> Icons.Default.Done to textColor.copy(alpha = 0.85f)
                             MessageStatus.DELIVERED -> Icons.Default.DoneAll to textColor.copy(alpha = 0.85f)
-                            MessageStatus.READ -> Icons.Default.DoneAll to Color(0xFFBAE6FD)
+                            MessageStatus.READ -> Icons.Default.DoneAll to MaterialTheme.colorScheme.primaryContainer
+                            MessageStatus.FAILED -> Icons.Default.ErrorOutline to MaterialTheme.colorScheme.errorContainer
+                            MessageStatus.CANCELLED -> Icons.Default.Close to textColor.copy(alpha = 0.75f)
                         }
                         Icon(
                             imageVector = tickIcon,
@@ -1294,6 +1310,226 @@ private fun ChatBubbleItem(
                     }
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun ApkChatBubbleContent(
+    msg: ChatMessageEntity,
+    activeTransfer: TransferProgressItem?,
+    textColor: Color,
+    isMe: Boolean,
+    onCancelTransfer: () -> Unit,
+    onDownload: () -> Unit,
+    onOpen: () -> Unit
+) {
+    val status = runCatching { MessageStatus.valueOf(msg.status) }.getOrDefault(MessageStatus.SENT)
+    val totalBytes = activeTransfer?.totalBytes?.takeIf { it > 0L } ?: msg.fileSize
+    val badgeBg = if (isMe) Color.White.copy(alpha = 0.2f) else MaterialTheme.colorScheme.primaryContainer
+    val badgeTint = if (isMe) Color.White else MaterialTheme.colorScheme.primary
+
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Surface(
+            shape = RoundedCornerShape(14.dp),
+            color = badgeBg,
+            modifier = Modifier.size(48.dp)
+        ) {
+            Box(contentAlignment = Alignment.Center) {
+                Icon(
+                    imageVector = Icons.Default.Android,
+                    contentDescription = "تطبيق",
+                    tint = badgeTint,
+                    modifier = Modifier.size(28.dp)
+                )
+            }
+        }
+        Spacer(Modifier.width(10.dp))
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = msg.fileName ?: "تطبيق.apk",
+                style = MaterialTheme.typography.titleSmall,
+                fontWeight = FontWeight.Bold,
+                color = textColor,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis
+            )
+            Text(
+                text = "تطبيق • ${FileStorageHelper.formatSize(totalBytes)}",
+                style = MaterialTheme.typography.bodySmall,
+                color = textColor.copy(alpha = 0.85f)
+            )
+        }
+        if (activeTransfer != null) {
+            IconButton(
+                onClick = onCancelTransfer,
+                modifier = Modifier.testTag("apk_cancel_button_${msg.id}")
+            ) {
+                Icon(
+                    imageVector = Icons.Default.Close,
+                    contentDescription = "إلغاء نقل التطبيق",
+                    tint = textColor
+                )
+            }
+        }
+    }
+
+    Spacer(Modifier.height(10.dp))
+
+    when {
+        activeTransfer != null -> {
+            val animatedProgress by animateFloatAsState(
+                targetValue = activeTransfer.progress,
+                animationSpec = tween(durationMillis = 120),
+                label = "apk_progress"
+            )
+            val progressColor = if (isMe) Color.White else MaterialTheme.colorScheme.primary
+            val trackColor = if (isMe) {
+                Color.White.copy(alpha = 0.28f)
+            } else {
+                MaterialTheme.colorScheme.primary.copy(alpha = 0.18f)
+            }
+            val labelText = when {
+                activeTransfer.transferredBytes <= 0L && isMe -> "جاري بدء الإرسال..."
+                activeTransfer.transferredBytes <= 0L && !isMe -> "جاري بدء الاستقبال..."
+                isMe -> "جاري إرسال التطبيق..."
+                else -> "جاري استقبال التطبيق..."
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = labelText,
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    color = textColor
+                )
+                Text(
+                    text = "${activeTransfer.percent}%",
+                    style = MaterialTheme.typography.labelLarge,
+                    fontWeight = FontWeight.Bold,
+                    color = textColor
+                )
+            }
+            Spacer(Modifier.height(6.dp))
+            LinearProgressIndicator(
+                progress = { animatedProgress },
+                color = progressColor,
+                trackColor = trackColor,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(8.dp)
+                    .clip(RoundedCornerShape(4.dp))
+                    .testTag("apk_transfer_progress_${msg.id}")
+            )
+            Spacer(Modifier.height(6.dp))
+            val detailText = buildString {
+                append(FileStorageHelper.formatSize(activeTransfer.transferredBytes))
+                append(" / ")
+                append(FileStorageHelper.formatSize(totalBytes))
+                if (activeTransfer.speedBytesPerSec > 0.0) {
+                    append(" • ")
+                    append(FileStorageHelper.formatSpeed(activeTransfer.speedBytesPerSec))
+                }
+                if (activeTransfer.etaSeconds > 0L) {
+                    append(" • متبقي ")
+                    append(FileStorageHelper.formatEta(activeTransfer.etaSeconds))
+                }
+            }
+            Text(
+                text = detailText,
+                style = MaterialTheme.typography.labelSmall,
+                color = textColor.copy(alpha = 0.9f),
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+
+        status == MessageStatus.FAILED -> {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Default.ErrorOutline,
+                    contentDescription = null,
+                    tint = if (isMe) MaterialTheme.colorScheme.errorContainer else MaterialTheme.colorScheme.error,
+                    modifier = Modifier.size(18.dp)
+                )
+                Text(
+                    text = if (isMe) "فشل إرسال التطبيق" else "فشل استقبال التطبيق",
+                    style = MaterialTheme.typography.bodySmall,
+                    fontWeight = FontWeight.SemiBold,
+                    color = if (isMe) MaterialTheme.colorScheme.errorContainer else MaterialTheme.colorScheme.error
+                )
+            }
+        }
+
+        status == MessageStatus.CANCELLED -> {
+            Text(
+                text = "تم إلغاء نقل التطبيق",
+                style = MaterialTheme.typography.bodySmall,
+                fontStyle = FontStyle.Italic,
+                color = textColor.copy(alpha = 0.85f)
+            )
+        }
+
+        !isMe && !msg.mediaPath.isNullOrBlank() -> {
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Button(
+                    onClick = onDownload,
+                    modifier = Modifier.height(48.dp),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = MaterialTheme.colorScheme.primary,
+                        contentColor = Color.White
+                    )
+                ) {
+                    Icon(Icons.Default.Download, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text(if (msg.isDownloadedToDevice) "تم التنزيل" else "تنزيل")
+                }
+                OutlinedButton(
+                    onClick = onOpen,
+                    modifier = Modifier.height(48.dp)
+                ) {
+                    Icon(Icons.Default.OpenInNew, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(4.dp))
+                    Text("تثبيت")
+                }
+            }
+        }
+
+        isMe && status == MessageStatus.SENDING -> {
+            LinearProgressIndicator(
+                color = Color.White,
+                trackColor = Color.White.copy(alpha = 0.28f),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(6.dp)
+                    .clip(RoundedCornerShape(3.dp))
+            )
+            Spacer(Modifier.height(4.dp))
+            Text(
+                text = "جاري تجهيز الإرسال...",
+                style = MaterialTheme.typography.labelSmall,
+                color = textColor.copy(alpha = 0.9f)
+            )
+        }
+
+        else -> {
+            Text(
+                text = if (isMe) "تم إرسال التطبيق بنجاح" else "جاري تجهيز التطبيق...",
+                style = MaterialTheme.typography.bodySmall,
+                color = textColor.copy(alpha = 0.9f),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
         }
     }
 }

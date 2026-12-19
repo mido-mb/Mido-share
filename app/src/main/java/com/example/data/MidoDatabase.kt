@@ -17,7 +17,7 @@ enum class MessageKind {
 }
 
 enum class MessageStatus {
-    SENDING, SENT, DELIVERED, READ
+    SENDING, SENT, DELIVERED, READ, FAILED, CANCELLED
 }
 
 @Entity(tableName = "chat_messages")

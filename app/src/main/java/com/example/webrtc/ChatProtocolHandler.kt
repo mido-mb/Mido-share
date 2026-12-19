@@ -24,6 +24,8 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
@@ -144,7 +146,8 @@ class ChatProtocolHandler(
 
     private val pendingOutgoingBatches = ConcurrentHashMap<String, List<SelectedSendItem>>()
     private val cancelledFileIds = ConcurrentHashMap.newKeySet<String>()
-    private var activeSendJob: Job? = null
+    private val activeSendJobs = ConcurrentHashMap<String, Job>()
+    private val sendMutex = Mutex()
 
     private data class IncomingFileState(
         val meta: OfferedFileMeta,
@@ -163,8 +166,8 @@ class ChatProtocolHandler(
     }
 
     fun resetSessionState() {
-        activeSendJob?.cancel()
-        activeSendJob = null
+        activeSendJobs.values.forEach { it.cancel() }
+        activeSendJobs.clear()
         pendingOutgoingBatches.clear()
         incomingByUuidKey.values.forEach { runCatching { it.outputStream.close() } }
         incomingByUuidKey.clear()
@@ -318,9 +321,77 @@ class ChatProtocolHandler(
             events.tryEmit(PeerUiEvent.Toast("يجب أن يكون الاتصال نشطاً لإرسال الملفات"))
             return
         }
-        val batchId = UUID.randomUUID().toString()
-        pendingOutgoingBatches[batchId] = items
 
+        if (autoAcceptVoice) {
+            val batchId = UUID.randomUUID().toString()
+            pendingOutgoingBatches[batchId] = items
+            sendFileOfferControl(batchId, items, autoAccept = true)
+            startSendingBatch(batchId)
+            return
+        }
+
+        val apkItems = items.filter { it.kind == MessageKind.APK }
+        val otherItems = items.filter { it.kind != MessageKind.APK }
+
+        if (apkItems.isNotEmpty()) {
+            val apkBatchId = UUID.randomUUID().toString()
+            pendingOutgoingBatches[apkBatchId] = apkItems
+            val baseNow = System.currentTimeMillis()
+
+            // Immediately display APK transfer progress inside the chat
+            state.update { st ->
+                val added = apkItems.associate { item ->
+                    item.id to TransferProgressItem(
+                        fileId = item.id,
+                        batchId = apkBatchId,
+                        fileName = item.name,
+                        kind = item.kind,
+                        totalBytes = item.size,
+                        transferredBytes = 0L,
+                        isUpload = true
+                    )
+                }
+                st.copy(activeTransfers = st.activeTransfers + added)
+            }
+
+            scope.launch {
+                apkItems.forEachIndexed { index, item ->
+                    val senderPath = item.localFilePath ?: item.uri?.toString()
+                    chatDao.upsert(
+                        ChatMessageEntity(
+                            id = item.id,
+                            text = "",
+                            senderIsMe = true,
+                            timestamp = baseNow + index,
+                            kind = item.kind.name,
+                            mediaPath = senderPath,
+                            fileName = item.name,
+                            fileSize = item.size,
+                            mimeType = item.mimeType,
+                            status = MessageStatus.SENDING.name,
+                            voiceDurationMs = item.voiceDurationMs
+                        )
+                    )
+                }
+            }
+
+            sendFileOfferControl(apkBatchId, apkItems, autoAccept = true)
+            startSendingBatch(apkBatchId)
+        }
+
+        if (otherItems.isNotEmpty()) {
+            val batchId = UUID.randomUUID().toString()
+            pendingOutgoingBatches[batchId] = otherItems
+            state.update { it.copy(waitingForPeerAcceptBatchId = batchId) }
+            sendFileOfferControl(batchId, otherItems, autoAccept = false)
+        }
+    }
+
+    private fun sendFileOfferControl(
+        batchId: String,
+        items: List<SelectedSendItem>,
+        autoAccept: Boolean
+    ) {
         val filesJson = JSONArray()
         items.forEach { item ->
             filesJson.put(
@@ -334,26 +405,20 @@ class ChatProtocolHandler(
                 }
             )
         }
-        if (!autoAcceptVoice) {
-            state.update { it.copy(waitingForPeerAcceptBatchId = batchId) }
-        }
         sendControlJson(
             JSONObject().apply {
                 put("type", "FILE_OFFER")
                 put("batchId", batchId)
-                put("autoAccept", autoAcceptVoice)
+                put("autoAccept", autoAccept)
                 put("files", filesJson)
             }
         )
-        if (autoAcceptVoice) {
-            startSendingBatch(batchId)
-        }
     }
 
     fun acceptIncomingOffer() {
         val offer = state.value.pendingIncomingOffer ?: return
         state.update { it.copy(pendingIncomingOffer = null) }
-        prepareIncomingFiles(offer, autoAccept = false)
+        prepareIncomingFiles(offer)
         sendControlJson(
             JSONObject().apply {
                 put("type", "FILE_ACCEPT")
@@ -388,12 +453,17 @@ class ChatProtocolHandler(
                 st.tempFile.delete()
             }
         }
+        scope.launch {
+            chatDao.updateStatus(fileId, MessageStatus.CANCELLED.name)
+        }
         state.update { st -> st.copy(activeTransfers = st.activeTransfers - fileId) }
     }
 
-    private fun prepareIncomingFiles(offer: IncomingFileOffer, autoAccept: Boolean) {
-        val dir = if (autoAccept) FileStorageHelper.voiceDir(context) else FileStorageHelper.receivedDir(context)
-        offer.files.forEach { meta ->
+    private fun prepareIncomingFiles(offer: IncomingFileOffer) {
+        val baseNow = System.currentTimeMillis()
+        offer.files.forEachIndexed { index, meta ->
+            val isVoice = meta.kind == MessageKind.AUDIO && meta.voiceDurationMs > 0L
+            val dir = if (isVoice) FileStorageHelper.voiceDir(context) else FileStorageHelper.receivedDir(context)
             val targetFile = FileStorageHelper.uniqueTargetFile(dir, meta.name)
             val stream = FileOutputStream(targetFile)
             val key = uuidKeyFromString(meta.fileId)
@@ -403,7 +473,7 @@ class ChatProtocolHandler(
                 tempFile = targetFile,
                 outputStream = stream
             )
-            if (!autoAccept) {
+            if (!isVoice) {
                 state.update { st ->
                     st.copy(
                         activeTransfers = st.activeTransfers + (
@@ -420,21 +490,55 @@ class ChatProtocolHandler(
                     )
                 }
             }
+            if (meta.kind == MessageKind.APK) {
+                scope.launch {
+                    chatDao.upsert(
+                        ChatMessageEntity(
+                            id = meta.fileId,
+                            text = "",
+                            senderIsMe = false,
+                            timestamp = baseNow + index,
+                            kind = meta.kind.name,
+                            mediaPath = null,
+                            fileName = meta.name,
+                            fileSize = meta.size,
+                            mimeType = meta.mimeType,
+                            status = MessageStatus.SENDING.name,
+                            voiceDurationMs = meta.voiceDurationMs
+                        )
+                    )
+                }
+            }
         }
     }
 
     private fun startSendingBatch(batchId: String) {
         val items = pendingOutgoingBatches.remove(batchId) ?: return
-        activeSendJob = scope.launch {
-            for (item in items) {
-                if (!isActive || cancelledFileIds.contains(item.id)) continue
-                sendSingleFileInChunks(batchId, item)
+        val job = scope.launch {
+            try {
+                for (item in items) {
+                    if (!isActive || cancelledFileIds.contains(item.id)) continue
+                    sendSingleFileInChunks(batchId, item)
+                }
+            } finally {
+                activeSendJobs.remove(batchId)
             }
         }
+        activeSendJobs[batchId] = job
     }
 
-    private suspend fun sendSingleFileInChunks(batchId: String, item: SelectedSendItem) {
-        val currentSender = sender ?: return
+    private suspend fun sendSingleFileInChunks(batchId: String, item: SelectedSendItem) = sendMutex.withLock {
+        if (cancelledFileIds.contains(item.id)) {
+            chatDao.updateStatus(item.id, MessageStatus.CANCELLED.name)
+            state.update { it.copy(activeTransfers = it.activeTransfers - item.id) }
+            return@withLock
+        }
+
+        val currentSender = sender ?: run {
+            chatDao.updateStatus(item.id, MessageStatus.FAILED.name)
+            state.update { it.copy(activeTransfers = it.activeTransfers - item.id) }
+            return@withLock
+        }
         val isVoice = item.kind == MessageKind.AUDIO && item.voiceDurationMs > 0L
         val uuid = runCatching { UUID.fromString(item.id) }.getOrElse { UUID.randomUUID() }
         val startTime = System.currentTimeMillis()
@@ -468,16 +572,25 @@ class ChatProtocolHandler(
 
         if (inputStream == null) {
             events.tryEmit(PeerUiEvent.Toast("تعذر قراءة الملف: ${item.name}"))
+            chatDao.updateStatus(item.id, MessageStatus.FAILED.name)
             state.update { it.copy(activeTransfers = it.activeTransfers - item.id) }
-            return
+            return@withLock
         }
 
         try {
             inputStream.use { stream ->
                 val buffer = ByteArray(CHUNK_SIZE)
                 while (true) {
-                    if (cancelledFileIds.contains(item.id) || !currentSender.isReady()) {
-                        return
+                    if (cancelledFileIds.contains(item.id)) {
+                        chatDao.updateStatus(item.id, MessageStatus.CANCELLED.name)
+                        state.update { it.copy(activeTransfers = it.activeTransfers - item.id) }
+                        return@withLock
+                    }
+                    if (!currentSender.isReady()) {
+                        events.tryEmit(PeerUiEvent.Toast("انقطع الاتصال أثناء إرسال ${item.name}"))
+                        chatDao.updateStatus(item.id, MessageStatus.FAILED.name)
+                        state.update { it.copy(activeTransfers = it.activeTransfers - item.id) }
+                        return@withLock
                     }
                     currentSender.waitForBackpressure()
                     val read = stream.read(buffer)
@@ -493,14 +606,15 @@ class ChatProtocolHandler(
 
                     if (!currentSender.sendBinaryChunk(packet)) {
                         events.tryEmit(PeerUiEvent.Toast("انقطع الاتصال أثناء إرسال ${item.name}"))
+                        chatDao.updateStatus(item.id, MessageStatus.FAILED.name)
                         state.update { it.copy(activeTransfers = it.activeTransfers - item.id) }
-                        return
+                        return@withLock
                     }
                     totalSent += read
                     chunkIndex++
 
                     val now = System.currentTimeMillis()
-                    if (!isVoice && (now - lastUiUpdate >= 120L || totalSent >= item.size)) {
+                    if (!isVoice && (now - lastUiUpdate >= 100L || totalSent >= item.size)) {
                         lastUiUpdate = now
                         val elapsedSec = ((now - startTime).coerceAtLeast(1L)) / 1000.0
                         val speed = totalSent / elapsedSec
@@ -541,12 +655,13 @@ class ChatProtocolHandler(
                 }
             )
 
+            val existing = chatDao.getById(item.id)
             chatDao.upsert(
                 ChatMessageEntity(
                     id = item.id,
                     text = "",
                     senderIsMe = true,
-                    timestamp = System.currentTimeMillis(),
+                    timestamp = existing?.timestamp ?: System.currentTimeMillis(),
                     kind = item.kind.name,
                     mediaPath = savedSenderPath,
                     fileName = item.name,
@@ -560,6 +675,7 @@ class ChatProtocolHandler(
         } catch (e: Exception) {
             Log.e(TAG, "Error sending file ${item.name}", e)
             events.tryEmit(PeerUiEvent.Toast("فشل إرسال ${item.name}"))
+            chatDao.updateStatus(item.id, MessageStatus.FAILED.name)
             state.update { it.copy(activeTransfers = it.activeTransfers - item.id) }
         }
     }
@@ -583,7 +699,7 @@ class ChatProtocolHandler(
 
             val isVoice = st.meta.kind == MessageKind.AUDIO && st.meta.voiceDurationMs > 0L
             val now = System.currentTimeMillis()
-            if (!isVoice && (now - st.lastUiUpdateMs >= 120L || st.bytesReceived >= st.meta.size)) {
+            if (!isVoice && (now - st.lastUiUpdateMs >= 100L || st.bytesReceived >= st.meta.size)) {
                 st.lastUiUpdateMs = now
                 val elapsedSec = ((now - st.startTimeMs).coerceAtLeast(1L)) / 1000.0
                 val speed = st.bytesReceived / elapsedSec
@@ -711,8 +827,21 @@ class ChatProtocolHandler(
                         )
                     }
                     val offer = IncomingFileOffer(batchId, list)
-                    if (autoAccept || autoAcceptIncoming) {
-                        prepareIncomingFiles(offer, autoAccept = true)
+                    val isVoiceOnly = list.isNotEmpty() && list.all { it.kind == MessageKind.AUDIO && it.voiceDurationMs > 0L }
+                    val hasApk = list.any { it.kind == MessageKind.APK }
+                    if (autoAccept || hasApk || autoAcceptIncoming) {
+                        prepareIncomingFiles(offer)
+                        if (!autoAccept) {
+                            sendControlJson(
+                                JSONObject().apply {
+                                    put("type", "FILE_ACCEPT")
+                                    put("batchId", offer.batchId)
+                                }
+                            )
+                        }
+                        if (!isVoiceOnly) {
+                            events.tryEmit(PeerUiEvent.PlayIncomingSound)
+                        }
                     } else {
                         state.update { it.copy(pendingIncomingOffer = offer) }
                         events.tryEmit(PeerUiEvent.PlayIncomingSound)
@@ -752,12 +881,13 @@ class ChatProtocolHandler(
                                 st.meta.mimeType
                             ).isSuccess
                         }
+                        val existing = chatDao.getById(st.meta.fileId)
                         chatDao.upsert(
                             ChatMessageEntity(
                                 id = st.meta.fileId,
                                 text = "",
                                 senderIsMe = false,
-                                timestamp = System.currentTimeMillis(),
+                                timestamp = existing?.timestamp ?: System.currentTimeMillis(),
                                 kind = st.meta.kind.name,
                                 mediaPath = st.tempFile.absolutePath,
                                 fileName = st.meta.name,
@@ -774,7 +904,9 @@ class ChatProtocolHandler(
                                 put("msgId", st.meta.fileId)
                             }
                         )
-                        events.tryEmit(PeerUiEvent.PlayIncomingSound)
+                        if (st.meta.kind != MessageKind.APK) {
+                            events.tryEmit(PeerUiEvent.PlayIncomingSound)
+                        }
                     }
                     state.update { cur -> cur.copy(activeTransfers = cur.activeTransfers - fileId) }
                 }
@@ -787,6 +919,9 @@ class ChatProtocolHandler(
                             st.outputStream.close()
                             st.tempFile.delete()
                         }
+                    }
+                    scope.launch {
+                        chatDao.updateStatus(fileId, MessageStatus.CANCELLED.name)
                     }
                     state.update { cur -> cur.copy(activeTransfers = cur.activeTransfers - fileId) }
                     events.tryEmit(PeerUiEvent.Toast("تم إلغاء نقل الملف من الطرف الآخر"))
