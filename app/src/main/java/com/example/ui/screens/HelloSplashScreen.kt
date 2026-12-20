@@ -19,7 +19,10 @@ import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -43,10 +46,14 @@ private val SplashSkyBlue = Color(0xFF0BB6FB)
 fun HelloSplashScreen(
     onFinished: () -> Unit
 ) {
+    var showStudioLogo by remember { mutableStateOf(true) }
     val drawProgress = remember { Animatable(0f) }
     val glowAlpha = remember { Animatable(0.28f) }
 
     LaunchedEffect(Unit) {
+        // MIDO STUDIO startup logo first, then the hello welcome.
+        delay(1200L)
+        showStudioLogo = false
         // Slow Apple-like cursive "hello" write-on (~2.45s write + ~0.55s settle = 3.0s)
         drawProgress.animateTo(
             targetValue = 1f,
@@ -61,6 +68,21 @@ fun HelloSplashScreen(
         )
         delay(230L)
         onFinished()
+    }
+
+    if (showStudioLogo) {
+        Box(
+            modifier = Modifier.fillMaxSize().background(Color.White),
+            contentAlignment = Alignment.Center
+        ) {
+            Image(
+                painter = painterResource(id = R.drawable.mido_studio_logo),
+                contentDescription = "MIDO STUDIO",
+                contentScale = ContentScale.Fit,
+                modifier = Modifier.width(320.dp).height(320.dp).padding(24.dp)
+            )
+        }
+        return
     }
 
     Box(
