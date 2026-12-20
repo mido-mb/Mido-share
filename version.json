@@ -1,9 +1,9 @@
 {
-  "versionCode": 6,
-  "versionName": "6.0",
+  "versionCode": 7,
+  "versionName": "7.0",
   "mandatory": true,
-  "title": "تحديث جديد Mido Share v6.0",
-  "releaseNotes": "• إرسال واستقبال التطبيقات (APK) مباشرة وتلقائياً بدون انتظار موافقة\n• ظهور التطبيق فوراً داخل الشات مع شريط تحميل مباشر يعرض النسبة والسرعة والوقت المتبقي",
+  "title": "تحديث جديد Mido Share v7.0",
+  "releaseNotes": "• MIDO STUDIO logo at startup\n• إرسال واستقبال التطبيقات (APK) مباشرة وتلقائياً بدون انتظار موافقة\n• ظهور التطبيق فوراً داخل الشات مع شريط تحميل مباشر يعرض النسبة والسرعة والوقت المتبقي",
   "downloadUrl": "https://github.com/mido-mb/Mido-share/releases/download/apk-latest/MidoShare.apk",
-  "publishedAt": "2026-12-19"
+  "publishedAt": "2026-12-20"
 }
