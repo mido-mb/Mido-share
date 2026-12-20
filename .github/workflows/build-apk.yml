@@ -61,7 +61,7 @@ jobs:
               git push origin HEAD:main
             fi
           fi
-          keytool -list -keystore debug.keystore -storepass android -alias androiddebugkey | grep -E "SHA1:|SHA256:"
+          keytool -list -v -keystore debug.keystore -storepass android -alias androiddebugkey | grep -E "SHA1:|SHA256:" || true
 
       - name: Build debug APK
         run: gradle assembleDebug --no-daemon --no-configuration-cache --stacktrace
